@@ -55,6 +55,9 @@ export default function GoalieDashboardClient({ coach, sessions, focusAreas }: P
           <h1 className="text-xl font-semibold">Din tränare</h1>
           <p className="text-muted">{coach.name} · {coach.email}</p>
         </section>
+        <Link href="/upload?record=1" className="btn btn-primary w-full">
+          🎥 Filma nu
+        </Link>
         <section className="card space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-lg">Träningspass</h2>

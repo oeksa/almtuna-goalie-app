@@ -2,9 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import CameraRecorder from "./CameraRecorder";
 import type { TrainingSession, UploadStatus, Video } from "@/lib/supabase/types";
+
+function todayLocalDate() {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
 
 type GoalieOption = { goalieId: string; name: string };
 
@@ -23,10 +31,18 @@ type UploadItem = {
 
 export default function UploadClient(props: Props) {
   const supabase = createClient();
+  const searchParams = useSearchParams();
+  const requestedGoalieId = searchParams.get("goalie");
+  const autoRecord = searchParams.get("record") === "1";
 
-  const [selectedGoalieId, setSelectedGoalieId] = useState<string | null>(
-    props.role === "coach" ? props.goalieOptions[0]?.goalieId ?? null : props.ownGoalieId
-  );
+  const [selectedGoalieId, setSelectedGoalieId] = useState<string | null>(() => {
+    if (props.role === "goalie") return props.ownGoalieId;
+    const requested =
+      requestedGoalieId && props.goalieOptions.some((g) => g.goalieId === requestedGoalieId)
+        ? requestedGoalieId
+        : null;
+    return requested ?? props.goalieOptions[0]?.goalieId ?? null;
+  });
   const [sessions, setSessions] = useState<TrainingSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [newSessionDate, setNewSessionDate] = useState("");
@@ -42,16 +58,46 @@ export default function UploadClient(props: Props) {
       setSelectedSessionId(null);
       return;
     }
+    let cancelled = false;
+
     supabase
       .from("training_sessions")
       .select("*")
       .eq("goalie_id", selectedGoalieId)
       .order("date", { ascending: false })
-      .then(({ data }) => {
+      .then(async ({ data }) => {
+        if (cancelled) return;
         const list = (data ?? []) as TrainingSession[];
         setSessions(list);
-        setSelectedSessionId(list[0]?.id ?? null);
+
+        if (!autoRecord) {
+          setSelectedSessionId(list[0]?.id ?? null);
+          return;
+        }
+
+        // Snabbväg för "filma nu": återanvänd dagens pass om det finns,
+        // annars skapa ett tyst så användaren slipper fylla i ett formulär.
+        const today = todayLocalDate();
+        const existing = list.find((s) => s.date === today);
+        if (existing) {
+          setSelectedSessionId(existing.id);
+          return;
+        }
+
+        const { data: created } = await supabase
+          .from("training_sessions")
+          .insert({ goalie_id: selectedGoalieId, date: today })
+          .select("*")
+          .single();
+        if (!cancelled && created) {
+          setSessions((prev) => [created as TrainingSession, ...prev]);
+          setSelectedSessionId((created as TrainingSession).id);
+        }
       });
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedGoalieId]);
 
@@ -298,7 +344,7 @@ export default function UploadClient(props: Props) {
         </div>
       )}
 
-      {selectedSessionId && <CameraRecorder onRecorded={startUpload} />}
+      {selectedSessionId && <CameraRecorder onRecorded={startUpload} autoStart={autoRecord} />}
 
       {selectedSessionId && sessionVideos.length > 0 && (
         <div className="card space-y-3">

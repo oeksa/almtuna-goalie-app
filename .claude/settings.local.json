@@ -17,7 +17,9 @@
       "Bash(node -e ' *)",
       "Bash(node \"C:\\\\Users\\\\oliver.eklund\\\\almtuna-goalie-app\\\\scripts\\\\inspect-video.mjs\" 11c0e420-8723-4e02-a6d8-7ee76436c460)",
       "Bash(node -e \"let d='';process.stdin.on\\('data',c=>d+=c\\);process.stdin.on\\('end',\\(\\)=>{const j=JSON.parse\\(d\\); console.log\\(JSON.stringify\\(j.video.shared\\)\\); console.log\\('drawings:', j.drawings ? j.drawings.length : 'MISSING KEY'\\);}\\)\")",
-      "Bash(node scripts/check-video-gone.mjs efa3a324-d4e0-4de1-84cb-a52c7bdef7b1)"
+      "Bash(node scripts/check-video-gone.mjs efa3a324-d4e0-4de1-84cb-a52c7bdef7b1)",
+      "Bash(netlify deploy *)",
+      "Bash(cd \"/c/Users/oliver.eklund/.claude/projects/C--Users-oliver-eklund-almtuna-goalie-app\" && ls -d 1c16020d-62a8-4a97-8f96-b491199a0540* 2>/dev/null; echo \"---\"; find . -maxdepth 2 -iname \"1c16020d*\")"
     ]
   }
 }

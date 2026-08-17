@@ -116,13 +116,19 @@ export default function CoachDashboardClient({ goalies, linkRequests, usersById 
         ) : (
           <ul className="space-y-2">
             {goalies.map((g) => (
-              <li key={g.id}>
+              <li
+                key={g.id}
+                className="flex items-center justify-between gap-2 bg-surface-raised rounded-lg px-4 py-3"
+              >
                 <Link
                   href={`/coach/goalies/${g.id}`}
-                  className="flex items-center justify-between bg-surface-raised rounded-lg px-4 py-3 hover:bg-border transition-colors"
+                  className="flex-1 flex items-center justify-between hover:opacity-80 transition-opacity"
                 >
                   <span>{usersById[g.user_id]?.name ?? "Okänd"}</span>
-                  <span className="text-muted text-sm">{usersById[g.user_id]?.email}</span>
+                  <span className="text-muted text-sm hidden sm:inline">{usersById[g.user_id]?.email}</span>
+                </Link>
+                <Link href={`/upload?goalie=${g.id}&record=1`} className="btn btn-primary text-xs px-3 py-1.5 min-h-0 shrink-0">
+                  🎥 Filma
                 </Link>
               </li>
             ))}

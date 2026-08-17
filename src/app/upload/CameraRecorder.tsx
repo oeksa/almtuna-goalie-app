@@ -20,7 +20,13 @@ function extensionFor(mimeType: string) {
 
 type Mode = "idle" | "live" | "recorded";
 
-export default function CameraRecorder({ onRecorded }: { onRecorded: (file: File) => void }) {
+export default function CameraRecorder({
+  onRecorded,
+  autoStart = false,
+}: {
+  onRecorded: (file: File) => void;
+  autoStart?: boolean;
+}) {
   const [supported, setSupported] = useState(false);
   const [mode, setMode] = useState<Mode>("idle");
   const [recording, setRecording] = useState(false);
@@ -32,6 +38,7 @@ export default function CameraRecorder({ onRecorded }: { onRecorded: (file: File
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const blobRef = useRef<Blob | null>(null);
+  const autoStartedRef = useRef(false);
 
   useEffect(() => {
     setSupported(
@@ -43,6 +50,14 @@ export default function CameraRecorder({ onRecorded }: { onRecorded: (file: File
     return () => stopStream();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (autoStart && supported && mode === "idle" && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      startCamera();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart, supported]);
 
   function stopStream() {
     streamRef.current?.getTracks().forEach((track) => track.stop());
