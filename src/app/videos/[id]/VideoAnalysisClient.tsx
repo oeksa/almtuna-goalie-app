@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import DeleteVideoButton from "@/components/DeleteVideoButton";
+import { DRAW_COLORS, hitTestErase, drawShapeOnCanvas, type Tool, type Shape, type Size } from "@/lib/video/shapes";
+import { pickSupportedMimeType, extensionForMimeType } from "@/lib/video/mimeType";
+import { uploadVideoFile } from "@/lib/upload/uploadVideo";
 import type {
   Bookmark,
   Comment,
@@ -16,10 +19,7 @@ import type {
 } from "@/lib/supabase/types";
 
 const FRAME_STEP = 1 / 30;
-const COLORS = ["#f04c4c", "#ffd166", "#4cc9f0", "#ffffff"];
-type Tool = "arrow" | "circle" | "line" | "freehand";
-type Shape = { type: Tool; color: string; points: [number, number][] };
-type Size = { width: number; height: number };
+type DrawTool = Tool | "eraser";
 
 type Props = {
   appUserId: string;
@@ -64,12 +64,48 @@ export default function VideoAnalysisClient({
   const [drawings, setDrawings] = useState(initialDrawings);
 
   const [drawMode, setDrawMode] = useState(false);
-  const [tool, setTool] = useState<Tool>("arrow");
-  const [color, setColor] = useState(COLORS[0]);
+  const [tool, setTool] = useState<DrawTool>("arrow");
+  const [color, setColor] = useState(DRAW_COLORS[0]);
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [currentPoints, setCurrentPoints] = useState<[number, number][] | null>(null);
   const [drawTimestamp, setDrawTimestamp] = useState(0);
   const [containerSize, setContainerSize] = useState<Size>({ width: 0, height: 0 });
+  const erasingRef = useRef(false);
+
+  // Narrerad analysinspelning: video + ritningar bakas in i realtid till en
+  // canvas som spelas in tillsammans med mikrofonljud och originalvideons
+  // eget ljud, och laddas sedan upp som en helt ny, delbar video.
+  const [narratedMode, setNarratedMode] = useState<"idle" | "live" | "recorded">("idle");
+  const [narratedToolState, setNarratedToolState] = useState<DrawTool>("arrow");
+  const [narratedColorState, setNarratedColorState] = useState(DRAW_COLORS[0]);
+  const [narratedError, setNarratedError] = useState<string | null>(null);
+  const [narratedPreviewUrl, setNarratedPreviewUrl] = useState<string | null>(null);
+  const [narratedUploading, setNarratedUploading] = useState(false);
+  const [narratedProgress, setNarratedProgress] = useState(0);
+
+  const narratedToolRef = useRef<DrawTool>("arrow");
+  const narratedColorRef = useRef(DRAW_COLORS[0]);
+  const narratedShapesRef = useRef<Shape[]>([]);
+  const narratedCurrentPointsRef = useRef<[number, number][] | null>(null);
+  const narratedErasingRef = useRef(false);
+  const narratedCanvasRef = useRef<HTMLCanvasElement>(null);
+  const narratedMicStreamRef = useRef<MediaStream | null>(null);
+  const narratedRecorderRef = useRef<MediaRecorder | null>(null);
+  const narratedChunksRef = useRef<Blob[]>([]);
+  const narratedBlobRef = useRef<Blob | null>(null);
+  const narratedRafRef = useRef<number | null>(null);
+  const narratedAudioCtxRef = useRef<AudioContext | null>(null);
+  const narratedMixDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const narratedMicSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+
+  function setNarratedTool(t: DrawTool) {
+    narratedToolRef.current = t;
+    setNarratedToolState(t);
+  }
+  function setNarratedColor(c: string) {
+    narratedColorRef.current = c;
+    setNarratedColorState(c);
+  }
 
   const [selectedTagType, setSelectedTagType] = useState(tagTypes[0]?.key ?? "");
   const [commentText, setCommentText] = useState("");
@@ -199,6 +235,197 @@ export default function VideoAnalysisClient({
     router.refresh();
   }
 
+  function narratedPointFromEvent(e: React.PointerEvent<HTMLCanvasElement>): [number, number] {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return [(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height];
+  }
+
+  function handleNarratedPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (narratedMode !== "live") return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const p = narratedPointFromEvent(e);
+    if (narratedToolRef.current === "eraser") {
+      narratedErasingRef.current = true;
+      narratedShapesRef.current = narratedShapesRef.current.filter((s) => !hitTestErase(p, s));
+      return;
+    }
+    narratedCurrentPointsRef.current = narratedToolRef.current === "freehand" ? [p] : [p, p];
+  }
+
+  function handleNarratedPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (narratedMode !== "live") return;
+    const p = narratedPointFromEvent(e);
+    if (narratedToolRef.current === "eraser") {
+      if (!narratedErasingRef.current) return;
+      narratedShapesRef.current = narratedShapesRef.current.filter((s) => !hitTestErase(p, s));
+      return;
+    }
+    if (!narratedCurrentPointsRef.current) return;
+    narratedCurrentPointsRef.current =
+      narratedToolRef.current === "freehand"
+        ? [...narratedCurrentPointsRef.current, p]
+        : [narratedCurrentPointsRef.current[0], p];
+  }
+
+  function handleNarratedPointerUp() {
+    if (narratedMode !== "live") return;
+    narratedErasingRef.current = false;
+    if (narratedToolRef.current !== "eraser" && narratedCurrentPointsRef.current) {
+      narratedShapesRef.current = [
+        ...narratedShapesRef.current,
+        { type: narratedToolRef.current, color: narratedColorRef.current, points: narratedCurrentPointsRef.current },
+      ];
+    }
+    narratedCurrentPointsRef.current = null;
+  }
+
+  function clearNarratedShapes() {
+    narratedShapesRef.current = [];
+  }
+
+  // Kopplar videoelementets eget ljud genom en Web Audio-graf en gång (kan
+  // bara göras en gång per <video>-element) så det kan mixas med mikrofonen
+  // vid inspelning, samtidigt som det fortfarande hörs live via högtalarna.
+  function ensureAudioMixDestination(): MediaStreamAudioDestinationNode | null {
+    const video = videoRef.current;
+    if (!video) return null;
+    if (!narratedAudioCtxRef.current) {
+      const ctx = new AudioContext();
+      const videoSource = ctx.createMediaElementSource(video);
+      const dest = ctx.createMediaStreamDestination();
+      videoSource.connect(dest);
+      videoSource.connect(ctx.destination);
+      narratedAudioCtxRef.current = ctx;
+      narratedMixDestRef.current = dest;
+    }
+    return narratedMixDestRef.current;
+  }
+
+  async function startNarratedRecording() {
+    setNarratedError(null);
+    const mimeType = pickSupportedMimeType();
+    if (!mimeType) {
+      setNarratedError("Din webbläsare stöder inte videoinspelning.");
+      return;
+    }
+
+    let micStream: MediaStream;
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setNarratedError("Kunde inte starta mikrofonen. Kontrollera att appen har tillåtelse att använda mikrofon.");
+      return;
+    }
+
+    const video = videoRef.current;
+    const canvas = narratedCanvasRef.current;
+    const dest = ensureAudioMixDestination();
+    if (!video || !canvas || !dest) {
+      micStream.getTracks().forEach((t) => t.stop());
+      setNarratedError("Kunde inte förbereda inspelningen.");
+      return;
+    }
+
+    if (narratedAudioCtxRef.current?.state === "suspended") {
+      await narratedAudioCtxRef.current.resume();
+    }
+    const micSource = narratedAudioCtxRef.current!.createMediaStreamSource(micStream);
+    micSource.connect(dest);
+    narratedMicSourceRef.current = micSource;
+
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
+
+    narratedMicStreamRef.current = micStream;
+    narratedShapesRef.current = [];
+    narratedCurrentPointsRef.current = null;
+
+    setNarratedMode("live");
+
+    const tick = () => {
+      const ctx = canvas.getContext("2d");
+      if (ctx && video.readyState >= 2) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const size = { width: canvas.width, height: canvas.height };
+        for (const shape of narratedShapesRef.current) drawShapeOnCanvas(ctx, shape, size);
+        if (narratedCurrentPointsRef.current && narratedToolRef.current !== "eraser") {
+          drawShapeOnCanvas(
+            ctx,
+            { type: narratedToolRef.current, color: narratedColorRef.current, points: narratedCurrentPointsRef.current },
+            size
+          );
+        }
+      }
+      narratedRafRef.current = requestAnimationFrame(tick);
+    };
+    narratedRafRef.current = requestAnimationFrame(tick);
+
+    const canvasStream = canvas.captureStream(30);
+    const combined = new MediaStream([...canvasStream.getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    const recorder = new MediaRecorder(combined, { mimeType });
+    narratedChunksRef.current = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) narratedChunksRef.current.push(e.data);
+    };
+    recorder.onstop = () => {
+      const blob = new Blob(narratedChunksRef.current, { type: mimeType });
+      narratedBlobRef.current = blob;
+      setNarratedPreviewUrl(URL.createObjectURL(blob));
+      setNarratedMode("recorded");
+    };
+    recorder.start();
+    narratedRecorderRef.current = recorder;
+  }
+
+  function stopNarratedRecording() {
+    narratedRecorderRef.current?.stop();
+    narratedRecorderRef.current = null;
+    if (narratedRafRef.current) cancelAnimationFrame(narratedRafRef.current);
+    narratedRafRef.current = null;
+    narratedMicSourceRef.current?.disconnect();
+    narratedMicSourceRef.current = null;
+    narratedMicStreamRef.current?.getTracks().forEach((t) => t.stop());
+    narratedMicStreamRef.current = null;
+  }
+
+  function cancelNarratedLive() {
+    stopNarratedRecording();
+    setNarratedMode("idle");
+  }
+
+  function discardNarratedRecording() {
+    if (narratedPreviewUrl) URL.revokeObjectURL(narratedPreviewUrl);
+    setNarratedPreviewUrl(null);
+    narratedBlobRef.current = null;
+    setNarratedError(null);
+    setNarratedMode("idle");
+  }
+
+  async function uploadNarratedRecording() {
+    const blob = narratedBlobRef.current;
+    if (!blob) return;
+    setNarratedUploading(true);
+    setNarratedProgress(0);
+    setNarratedError(null);
+    const ext = extensionForMimeType(blob.type);
+    const file = new File([blob], `analys-${Date.now()}.${ext}`, { type: blob.type });
+    const result = await uploadVideoFile(supabase, video.training_session_id, file, setNarratedProgress);
+    setNarratedUploading(false);
+    if ("error" in result) {
+      setNarratedError(result.error);
+      return;
+    }
+    discardNarratedRecording();
+    router.push(`/videos/${result.videoId}`);
+  }
+
+  useEffect(() => {
+    return () => {
+      stopNarratedRecording();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   function pointFromEvent(e: React.PointerEvent<SVGSVGElement>): [number, number] {
     const rect = e.currentTarget.getBoundingClientRect();
     return [(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height];
@@ -208,12 +435,23 @@ export default function VideoAnalysisClient({
     if (!drawMode) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const p = pointFromEvent(e);
+    if (tool === "eraser") {
+      erasingRef.current = true;
+      setShapes((prev) => prev.filter((s) => !hitTestErase(p, s)));
+      return;
+    }
     setCurrentPoints(tool === "freehand" ? [p] : [p, p]);
   }
 
   function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
-    if (!drawMode || !currentPoints) return;
+    if (!drawMode) return;
     const p = pointFromEvent(e);
+    if (tool === "eraser") {
+      if (!erasingRef.current) return;
+      setShapes((prev) => prev.filter((s) => !hitTestErase(p, s)));
+      return;
+    }
+    if (!currentPoints) return;
     setCurrentPoints((prev) => {
       if (!prev) return prev;
       if (tool === "freehand") return [...prev, p];
@@ -222,8 +460,11 @@ export default function VideoAnalysisClient({
   }
 
   function handlePointerUp() {
-    if (!drawMode || !currentPoints) return;
-    setShapes((prev) => [...prev, { type: tool, color, points: currentPoints }]);
+    if (!drawMode) return;
+    erasingRef.current = false;
+    if (tool !== "eraser" && currentPoints) {
+      setShapes((prev) => [...prev, { type: tool, color, points: currentPoints }]);
+    }
     setCurrentPoints(null);
   }
 
@@ -355,51 +596,77 @@ export default function VideoAnalysisClient({
           onPause={() => setPlaying(false)}
           playsInline
         />
-        <svg
-          className="absolute inset-0 w-full h-full"
-          style={{ touchAction: drawMode ? "none" : "auto", cursor: drawMode ? "crosshair" : "default" }}
-          viewBox={`0 0 ${containerSize.width || 1} ${containerSize.height || 1}`}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-        >
-          {!drawMode &&
-            visibleDrawings.map((d) =>
-              ((d.layer_data as { shapes: Shape[] })?.shapes ?? []).map((shape, i) => (
-                <ShapeElement key={`${d.id}-${i}`} shape={shape} size={containerSize} />
-              ))
+        {narratedMode === "live" && (
+          <canvas
+            ref={narratedCanvasRef}
+            className="absolute inset-0 w-full h-full"
+            style={{ touchAction: "none", cursor: "crosshair" }}
+            onPointerDown={handleNarratedPointerDown}
+            onPointerMove={handleNarratedPointerMove}
+            onPointerUp={handleNarratedPointerUp}
+          />
+        )}
+        {narratedMode === "recorded" && narratedPreviewUrl && (
+          <video
+            src={narratedPreviewUrl}
+            controls
+            playsInline
+            className="absolute inset-0 w-full h-full bg-black"
+          />
+        )}
+        {narratedMode === "idle" && (
+          <svg
+            className="absolute inset-0 w-full h-full"
+            style={{ touchAction: drawMode ? "none" : "auto", cursor: drawMode ? "crosshair" : "default" }}
+            viewBox={`0 0 ${containerSize.width || 1} ${containerSize.height || 1}`}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+          >
+            {!drawMode &&
+              visibleDrawings.map((d) =>
+                ((d.layer_data as { shapes: Shape[] })?.shapes ?? []).map((shape, i) => (
+                  <ShapeElement key={`${d.id}-${i}`} shape={shape} size={containerSize} />
+                ))
+              )}
+            {drawMode &&
+              shapes.map((shape, i) => <ShapeElement key={i} shape={shape} size={containerSize} />)}
+            {drawMode && currentPoints && tool !== "eraser" && (
+              <ShapeElement shape={{ type: tool, color, points: currentPoints }} size={containerSize} />
             )}
-          {drawMode &&
-            shapes.map((shape, i) => <ShapeElement key={i} shape={shape} size={containerSize} />)}
-          {drawMode && currentPoints && (
-            <ShapeElement shape={{ type: tool, color, points: currentPoints }} size={containerSize} />
-          )}
-        </svg>
+          </svg>
+        )}
       </div>
 
-      {drawMode ? (
+      {narratedMode === "live" ? (
         <div className="card space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            {(["arrow", "circle", "line", "freehand"] as Tool[]).map((t) => (
-              <button
-                key={t}
-                onClick={() => setTool(t)}
-                className={`btn text-xs px-3 py-1.5 min-h-0 ${tool === t ? "btn-primary" : "btn-secondary"}`}
-              >
-                {toolLabel(t)}
-              </button>
-            ))}
-            <div className="flex items-center gap-1 ml-2">
-              {COLORS.map((c) => (
-                <button
-                  key={c}
-                  onClick={() => setColor(c)}
-                  className="w-6 h-6 rounded-full border-2"
-                  style={{ backgroundColor: c, borderColor: color === c ? "var(--accent)" : "transparent" }}
-                />
-              ))}
-            </div>
+          <DrawToolbar tool={narratedToolState} setTool={setNarratedTool} color={narratedColorState} setColor={setNarratedColor} onClear={clearNarratedShapes} />
+          <p className="text-muted text-sm">Spela, pausa och sök i videon som vanligt medan du pratar in och ritar.</p>
+          <div className="flex gap-2">
+            <button onClick={stopNarratedRecording} className="btn btn-danger">Stoppa inspelning</button>
+            <button onClick={cancelNarratedLive} className="btn btn-secondary">Avbryt</button>
           </div>
+        </div>
+      ) : narratedMode === "recorded" ? (
+        <div className="card space-y-3">
+          {narratedError && <p className="text-sm text-danger">{narratedError}</p>}
+          {narratedUploading && (
+            <div className="h-1.5 rounded-full bg-border overflow-hidden">
+              <div className="h-full bg-accent transition-all" style={{ width: `${narratedProgress}%` }} />
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button onClick={uploadNarratedRecording} disabled={narratedUploading} className="btn btn-primary">
+              {narratedUploading ? "Laddar upp…" : "Ladda upp analys"}
+            </button>
+            <button onClick={discardNarratedRecording} disabled={narratedUploading} className="btn btn-secondary">
+              Spela in igen
+            </button>
+          </div>
+        </div>
+      ) : drawMode ? (
+        <div className="card space-y-3">
+          <DrawToolbar tool={tool} setTool={setTool} color={color} setColor={setColor} onClear={() => setShapes([])} />
           <div className="flex gap-2">
             <button
               onClick={() => setShapes((prev) => prev.slice(0, -1))}
@@ -461,6 +728,7 @@ export default function VideoAnalysisClient({
           <div className="flex flex-wrap gap-2 justify-center pt-1">
             <button onClick={startDrawing} className="btn btn-secondary">Rita</button>
             <button onClick={addBookmark} className="btn btn-secondary">Bokmärke</button>
+            <button onClick={startNarratedRecording} className="btn btn-secondary">🎙️ Spela in analys</button>
             {canManage && !trimMode && (
               <button onClick={startTrim} className="btn btn-secondary">Klipp video</button>
             )}
@@ -632,8 +900,51 @@ export default function VideoAnalysisClient({
   );
 }
 
-function toolLabel(t: Tool) {
-  return { arrow: "Pil", circle: "Cirkel", line: "Linje", freehand: "Frihand" }[t];
+function toolLabel(t: DrawTool) {
+  return { arrow: "↗ Pil", circle: "○ Cirkel", line: "─ Linje", freehand: "✎ Frihand", eraser: "🧹 Sudda" }[t];
+}
+
+function DrawToolbar({
+  tool,
+  setTool,
+  color,
+  setColor,
+  onClear,
+}: {
+  tool: DrawTool;
+  setTool: (t: DrawTool) => void;
+  color: string;
+  setColor: (c: string) => void;
+  onClear: () => void;
+}) {
+  const tools: DrawTool[] = ["arrow", "circle", "line", "freehand", "eraser"];
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {tools.map((t) => (
+        <button
+          key={t}
+          onClick={() => setTool(t)}
+          className={`btn text-sm px-4 ${tool === t ? "btn-primary" : "btn-secondary"}`}
+        >
+          {toolLabel(t)}
+        </button>
+      ))}
+      <div className="flex items-center gap-1.5 ml-1">
+        {DRAW_COLORS.map((c) => (
+          <button
+            key={c}
+            onClick={() => setColor(c)}
+            aria-label={`Färg ${c}`}
+            className="w-8 h-8 rounded-full border-2"
+            style={{ backgroundColor: c, borderColor: color === c ? "var(--accent)" : "transparent" }}
+          />
+        ))}
+      </div>
+      <button onClick={onClear} className="btn btn-secondary text-sm px-4 ml-auto">
+        Rensa allt
+      </button>
+    </div>
+  );
 }
 
 function ShapeElement({ shape, size }: { shape: Shape; size: Size }) {

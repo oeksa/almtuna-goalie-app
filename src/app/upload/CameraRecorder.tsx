@@ -1,22 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-
-const CANDIDATE_MIME_TYPES = [
-  "video/webm;codecs=vp9,opus",
-  "video/webm;codecs=vp8,opus",
-  "video/webm",
-  "video/mp4",
-];
-
-function pickMimeType() {
-  if (typeof MediaRecorder === "undefined") return null;
-  return CANDIDATE_MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? null;
-}
-
-function extensionFor(mimeType: string) {
-  return mimeType.startsWith("video/mp4") ? "mp4" : "webm";
-}
+import { pickSupportedMimeType, extensionForMimeType } from "@/lib/video/mimeType";
 
 type Mode = "idle" | "live" | "recorded";
 
@@ -45,7 +30,7 @@ export default function CameraRecorder({
       typeof navigator !== "undefined" &&
         !!navigator.mediaDevices?.getUserMedia &&
         typeof MediaRecorder !== "undefined" &&
-        pickMimeType() !== null
+        pickSupportedMimeType() !== null
     );
     return () => stopStream();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,7 +66,7 @@ export default function CameraRecorder({
 
   function startRecording() {
     const stream = streamRef.current;
-    const mimeType = pickMimeType();
+    const mimeType = pickSupportedMimeType();
     if (!stream || !mimeType) return;
 
     chunksRef.current = [];
@@ -117,7 +102,7 @@ export default function CameraRecorder({
   function confirmUpload() {
     const blob = blobRef.current;
     if (!blob) return;
-    const ext = extensionFor(blob.type);
+    const ext = extensionForMimeType(blob.type);
     const file = new File([blob], `inspelning-${Date.now()}.${ext}`, { type: blob.type });
     onRecorded(file);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
