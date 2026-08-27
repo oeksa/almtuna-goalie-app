@@ -10,7 +10,9 @@ type Props = {
   role: UserRole;
   appUserId: string;
   goalieOptions: { goalieId: string; name: string }[];
+  goalieNameByGoalieId: Record<string, string>;
   selectedGoalieId: string | null;
+  viewAllGoalies: boolean;
   sessions: TrainingSession[];
   videos: Video[];
   tags: Tag[];
@@ -21,7 +23,9 @@ export default function LibraryClient({
   role,
   appUserId,
   goalieOptions,
+  goalieNameByGoalieId,
   selectedGoalieId,
+  viewAllGoalies,
   sessions,
   videos: initialVideos,
   tags,
@@ -49,6 +53,11 @@ export default function LibraryClient({
   const usedTagKeys = useMemo(() => [...new Set(tags.map((t) => t.tag_type))], [tags]);
   const selectedGoalieName = goalieOptions.find((g) => g.goalieId === selectedGoalieId)?.name;
 
+  function goalieNameForVideo(v: Video) {
+    const goalieId = sessionsById.get(v.training_session_id)?.goalie_id;
+    return goalieId ? goalieNameByGoalieId[goalieId] : undefined;
+  }
+
   const filteredVideos = videos.filter((v) => {
     if (sessionFilter && v.training_session_id !== sessionFilter) return false;
     if (dateFilter && sessionsById.get(v.training_session_id)?.date !== dateFilter) return false;
@@ -68,12 +77,16 @@ export default function LibraryClient({
     return new Date(iso).toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" });
   }
 
+  const showContent = selectedGoalieId || viewAllGoalies;
+
   return (
     <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
       <div className="flex items-center gap-2">
         <h1 className="text-xl font-semibold">Videobibliotek</h1>
-        {role === "coach" && selectedGoalieName && (
-          <span className="pill bg-accent/20 text-accent">{selectedGoalieName}</span>
+        {role === "coach" && (
+          <span className="pill bg-accent/20 text-accent">
+            {viewAllGoalies ? "Alla målvakter" : selectedGoalieName}
+          </span>
         )}
       </div>
 
@@ -86,9 +99,10 @@ export default function LibraryClient({
             <select
               id="goalie"
               className="input"
-              value={selectedGoalieId ?? ""}
-              onChange={(e) => router.push(`/library?goalie=${e.target.value}`)}
+              value={viewAllGoalies ? "" : selectedGoalieId ?? ""}
+              onChange={(e) => router.push(e.target.value ? `/library?goalie=${e.target.value}` : "/library")}
             >
+              <option value="">Alla målvakter</option>
               {goalieOptions.map((g) => (
                 <option key={g.goalieId} value={g.goalieId}>{g.name}</option>
               ))}
@@ -97,7 +111,7 @@ export default function LibraryClient({
         </div>
       )}
 
-      {selectedGoalieId && (
+      {showContent && (
         <>
           <div className="card space-y-3">
             <div className="grid gap-3 sm:grid-cols-3">
@@ -112,6 +126,7 @@ export default function LibraryClient({
                   <option value="">Alla</option>
                   {sessions.map((s) => (
                     <option key={s.id} value={s.id}>
+                      {viewAllGoalies && goalieNameByGoalieId[s.goalie_id] ? `${goalieNameByGoalieId[s.goalie_id]} — ` : ""}
                       {s.date}{s.title ? ` – ${s.title}` : ""}
                     </option>
                   ))}
@@ -171,6 +186,7 @@ export default function LibraryClient({
               {filteredVideos.map((v) => {
                 const session = sessionsById.get(v.training_session_id);
                 const videoTags = tagsByVideo.get(v.id) ?? [];
+                const videoGoalieName = goalieNameForVideo(v);
                 return (
                   <li key={v.id} className="card space-y-2">
                     <div className="flex items-start justify-between gap-3">
@@ -181,8 +197,8 @@ export default function LibraryClient({
                         <p className="text-muted text-xs">{formatDateTime(v.created_at)}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        {role === "coach" && selectedGoalieName && (
-                          <span className="pill bg-surface-raised border border-border text-xs">{selectedGoalieName}</span>
+                        {role === "coach" && videoGoalieName && (
+                          <span className="pill bg-surface-raised border border-border text-xs">{videoGoalieName}</span>
                         )}
                         {v.shared && <span className="pill bg-success/20 text-success">Delad</span>}
                         <label className="flex items-center gap-1 text-xs text-muted">

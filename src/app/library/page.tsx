@@ -12,8 +12,11 @@ export default async function LibraryPage(props: PageProps<"/library">) {
   if (!appUser) redirect("/login");
 
   let goalieOptions: { goalieId: string; name: string }[] = [];
+  let goalieName = new Map<string, string>();
   let targetGoalieId: string | null = null;
+  let viewAllGoalies = false;
   let coachId: string | null = null;
+  let relevantGoalieIds: string[] = [];
 
   if (appUser.role === "coach") {
     const { data: goalies } = await supabase.from("goalies").select("*").eq("coach_id", appUser.id);
@@ -24,14 +27,23 @@ export default async function LibraryPage(props: PageProps<"/library">) {
       : { data: [] };
     const usersById = new Map(((goalieUsers ?? []) as AppUser[]).map((u) => [u.id, u]));
     goalieOptions = goalieList.map((g) => ({ goalieId: g.id, name: usersById.get(g.user_id)?.name ?? "Okänd" }));
+    goalieName = new Map(goalieOptions.map((g) => [g.goalieId, g.name]));
 
     const requested = typeof searchParams.goalie === "string" ? searchParams.goalie : undefined;
-    targetGoalieId = requested && goalieList.some((g) => g.id === requested) ? requested : goalieList[0]?.id ?? null;
+    if (requested && goalieList.some((g) => g.id === requested)) {
+      targetGoalieId = requested;
+      relevantGoalieIds = [requested];
+    } else {
+      // Ingen specifik målvakt efterfrågad: visa alla på en gång som standard.
+      viewAllGoalies = true;
+      relevantGoalieIds = goalieList.map((g) => g.id);
+    }
     coachId = appUser.id;
   } else {
     const { data: goalieRow } = await supabase.from("goalies").select("*").eq("user_id", appUser.id).single();
     targetGoalieId = (goalieRow as Goalie)?.id ?? null;
     coachId = (goalieRow as Goalie)?.coach_id ?? null;
+    relevantGoalieIds = targetGoalieId ? [targetGoalieId] : [];
   }
 
   let sessions: TrainingSession[] = [];
@@ -39,11 +51,11 @@ export default async function LibraryPage(props: PageProps<"/library">) {
   let tags: Tag[] = [];
   let tagTypes: TagType[] = [];
 
-  if (targetGoalieId) {
+  if (relevantGoalieIds.length) {
     const { data: sessionRows } = await supabase
       .from("training_sessions")
       .select("*")
-      .eq("goalie_id", targetGoalieId)
+      .in("goalie_id", relevantGoalieIds)
       .order("date", { ascending: false });
     sessions = (sessionRows ?? []) as TrainingSession[];
 
@@ -77,7 +89,9 @@ export default async function LibraryPage(props: PageProps<"/library">) {
         role={appUser.role}
         appUserId={appUser.id}
         goalieOptions={goalieOptions}
+        goalieNameByGoalieId={Object.fromEntries(goalieName)}
         selectedGoalieId={targetGoalieId}
+        viewAllGoalies={viewAllGoalies}
         sessions={sessions}
         videos={videos}
         tags={tags}
