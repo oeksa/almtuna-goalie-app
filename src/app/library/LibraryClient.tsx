@@ -47,6 +47,7 @@ export default function LibraryClient({
   }, [tags]);
   const tagLabel = (key: string) => tagTypes.find((t) => t.key === key)?.label ?? key;
   const usedTagKeys = useMemo(() => [...new Set(tags.map((t) => t.tag_type))], [tags]);
+  const selectedGoalieName = goalieOptions.find((g) => g.goalieId === selectedGoalieId)?.name;
 
   const filteredVideos = videos.filter((v) => {
     if (sessionFilter && v.training_session_id !== sessionFilter) return false;
@@ -69,7 +70,12 @@ export default function LibraryClient({
 
   return (
     <main className="max-w-4xl mx-auto px-4 py-6 space-y-6">
-      <h1 className="text-xl font-semibold">Videobibliotek</h1>
+      <div className="flex items-center gap-2">
+        <h1 className="text-xl font-semibold">Videobibliotek</h1>
+        {role === "coach" && selectedGoalieName && (
+          <span className="pill bg-accent/20 text-accent">{selectedGoalieName}</span>
+        )}
+      </div>
 
       {role === "coach" && (
         <div className="card space-y-2">
@@ -175,6 +181,9 @@ export default function LibraryClient({
                         <p className="text-muted text-xs">{formatDateTime(v.created_at)}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
+                        {role === "coach" && selectedGoalieName && (
+                          <span className="pill bg-surface-raised border border-border text-xs">{selectedGoalieName}</span>
+                        )}
                         {v.shared && <span className="pill bg-success/20 text-success">Delad</span>}
                         <label className="flex items-center gap-1 text-xs text-muted">
                           <input

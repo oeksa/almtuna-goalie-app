@@ -43,6 +43,19 @@ export default function UploadClient(props: Props) {
         : null;
     return requested ?? props.goalieOptions[0]?.goalieId ?? null;
   });
+
+  // Next.js återanvänder samma sidinstans vid navigering mellan
+  // /upload?goalie=A och /upload?goalie=B (ingen remount), så useState:s
+  // initialvärde ovan körs bara en gång. Utan denna synk skulle en tränare
+  // som klickar "Filma" för en målvakt och sedan en annan i samma flik
+  // fortsätta ladda upp till den FÖRSTA målvaktens träningspass.
+  useEffect(() => {
+    if (props.role !== "coach") return;
+    if (requestedGoalieId && props.goalieOptions.some((g) => g.goalieId === requestedGoalieId)) {
+      setSelectedGoalieId(requestedGoalieId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedGoalieId]);
   const [sessions, setSessions] = useState<TrainingSession[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [newSessionDate, setNewSessionDate] = useState("");
@@ -254,6 +267,7 @@ export default function UploadClient(props: Props) {
   }
 
   const goalieOptions = props.role === "coach" ? props.goalieOptions : [];
+  const selectedGoalieName = goalieOptions.find((g) => g.goalieId === selectedGoalieId)?.name;
 
   return (
     <main className="max-w-2xl mx-auto px-6 py-8 space-y-6">
@@ -348,7 +362,12 @@ export default function UploadClient(props: Props) {
 
       {selectedSessionId && sessionVideos.length > 0 && (
         <div className="card space-y-3">
-          <h2 className="font-semibold">Videor i detta pass</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-semibold">Videor i detta pass</h2>
+            {selectedGoalieName && (
+              <span className="pill bg-accent/20 text-accent">{selectedGoalieName}</span>
+            )}
+          </div>
           <ul className="space-y-2">
             {sessionVideos.map((v) => (
               <li

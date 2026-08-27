@@ -17,13 +17,16 @@ export default function NavBar({ name, role }: { name: string; role: "coach" | "
   return (
     <header className="border-b border-border">
       <div className="flex items-center justify-between px-6 py-4 max-w-5xl mx-auto">
-        <div className="flex items-center gap-2">
+        <Link href={role === "coach" ? "/coach" : "/goalie"} className="flex items-center gap-2">
           <span className="font-bold text-lg">Almtuna Goalie</span>
           <span className="pill bg-surface-raised text-muted border border-border">
             {role === "coach" ? "Tränare" : "Målvakt"}
           </span>
-        </div>
+        </Link>
         <div className="flex items-center gap-4">
+          <Link href={role === "coach" ? "/coach" : "/goalie"} className="btn btn-secondary">
+            Dashboard
+          </Link>
           <Link href="/library" className="btn btn-secondary">
             Bibliotek
           </Link>
